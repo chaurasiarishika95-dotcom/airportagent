@@ -109,7 +109,7 @@ check("live: AirLabs error shown plainly", /Invalid API Key/.test(badKey.message
 mockAirLabs({ response: {} }, { response: [
   { flight_iata: "C6558", dep_iata: "DEL", dep_terminal: "3", dep_time: "2026-12-13 12:10", dep_estimated: "2026-12-13 13:10", arr_iata: "TAS", arr_time: "2026-12-13 14:30", status: "scheduled", dep_delayed: 60 } ] });
 let viaSched = await handleEvent({ event: { type: "live", flight: "C6 558", now: "2026-12-13 11:00" }, llm: null });
-check("live: empty live-flight answer → falls back to today's Delhi schedule", viaSched.view.flight.delayMin === 60 && viaSched.view.flight.side === "intl" && viaSched.trace.some(e => e.result?.via === "airlabs/schedules"), viaSched.message);
+check("live: empty live-flight answer → falls back to today's Delhi schedule", viaSched.view.flight.delayMin === 60 && viaSched.view.flight.side === "intl" && viaSched.trace.some(e => e.result?.via === "AirLabs schedules"), viaSched.message);
 mockAirLabs({ response: {} }, { response: [] });
 let nothing = await handleEvent({ event: { type: "live", flight: "C6558" }, llm: null });
 check("live: nothing anywhere → clear message", /no data for C6558/.test(nothing.message));
@@ -145,7 +145,36 @@ check("already departed → says so, stops watching", /already left \(took off 1
 let badNo = await handleEvent({ event: { type: "live", flight: "hello" }, llm: null });
 check("live: bad flight number rejected", /flight number/.test(badNo.message));
 check("live: arrival delay falls back to departure delay", fromAirLabs({ dep_time: "2026-12-13 10:00", dep_delayed: 30, arr_time: "2026-12-13 12:00" }, "X1").arrDelayMin === 30);
-globalThis.fetch = realFetch; delete process.env.AIRLABS_API_KEY;
+// ---- AviationStack (used when there is no AirLabs key) ----
+delete process.env.AIRLABS_API_KEY; process.env.AVIATIONSTACK_API_KEY = "av-test";
+const avRow = (date, est, extra = {}) => ({ flight_date: date, flight_status: "scheduled", airline: { iata: "6E" },
+  departure: { iata: "DEL", terminal: "2", gate: "7", delay: 75, scheduled: `${date}T15:00:00+00:00`, estimated: `${date}T${est}:00+00:00`, actual: null },
+  arrival: { iata: "BLR", scheduled: `${date}T17:45:00+00:00`, estimated: null, delay: null }, flight: { iata: "6E2215" }, ...extra });
+let avUrl = "";
+globalThis.fetch = async (url) => { avUrl = String(url); return reply(avUrl.includes("aviationstack.com") ? { data: [avRow("2026-12-12", "15:10"), avRow("2026-12-13", "16:15")] } : {}); };
+let av = await handleEvent({ event: { type: "live", flight: "6E 2215", now: "2026-12-13 12:00" }, llm: null });
+check("AviationStack: today's row picked, local times read as Delhi time", av.view.flight.newTime === "16:15" && av.view.flight.delayMin === 75 && av.view.flight.terminal === "T2" && av.view.flight.gate === "7", av.view.flight);
+check("AviationStack: arrival delay falls back to departure delay (17:45 + 75 = 19:00)", av.view.flight.newArrival === "19:00");
+check("AviationStack: T2 lounge planned, watched every 15 min (free plan has 100 requests)", byType(av, "lounge")?.title === "Encalm Lounge T2" && av.watchEveryMin === 15);
+check("AviationStack: request goes to the flights endpoint with flight_iata", /api\.aviationstack\.com\/v1\/flights\?access_key=av-test&flight_iata=6E2215/.test(avUrl));
+globalThis.fetch = async () => reply({ data: [avRow("2026-12-13", "15:00", { flight_status: "cancelled" })] });
+let avCx = await handleEvent({ event: { type: "live", flight: "6E2215", now: "2026-12-13 12:00" }, llm: null });
+check("AviationStack: cancelled flight said plainly", /cancelled/.test(avCx.message) && avCx.watching === false);
+globalThis.fetch = async () => reply({ error: { code: "invalid_access_key", message: "You have not supplied a valid API Access Key." } });
+let avBad = await handleEvent({ event: { type: "live", flight: "6E2215" }, llm: null });
+check("AviationStack: key error shown plainly", /AviationStack: You have not supplied a valid API Access Key/.test(avBad.message));
+delete process.env.AVIATIONSTACK_API_KEY;
+globalThis.fetch = realFetch;
+
+// ---------- 6b. Not now → offer a person → ticket with the plan ----------
+let dec = await handleEvent({ event: { type: "decline" }, state: r.state, llm: null });
+check("not now: nothing booked, a person is offered", dec.plan.status === "declined" && dec.offerPerson === true && dec.state.data.bookings.length === 0);
+let tk = await handleEvent({ event: { type: "person" }, state: dec.state, llm: null });
+const ticket = tk.view.tickets[0];
+check("person after not now: ticket carries flight, delay and the declined plan", ticket?.flight === "6E2134" && ticket.delayMin === 110 && ticket.plan.length === 3 && ticket.plan.every(x => x.status === "declined") && /declined/.test(ticket.reason), ticket);
+check("person: message names the ticket", /TKT-5000/.test(tk.message));
+let tk2 = await handleEvent({ event: { type: "person" }, state: all.state, llm: null });
+check("person after approving: ticket lists what was booked", tk2.view.tickets[0].bookings.some(b => /Encalm Lounge T1/.test(b)) && tk2.view.tickets[0].plan.some(x => x.status === "booked"));
 
 // ---------- 7. Reset, person, bad state, scope ----------
 let back = await handleEvent({ event: { type: "reset" }, state: liveOk.state, llm: null });
