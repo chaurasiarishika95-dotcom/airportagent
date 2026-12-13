@@ -1,12 +1,12 @@
-// POST /api/agent  { message?, event?, state? }  →  { reply, quick, trace, state, ... }
-import { handleTurn } from "../lib/agents.mjs";
+// POST /api/agent  { event, state }  →  { view, plan, message, trace, mode, state }
+import { handleEvent } from "../lib/app.mjs";
 
 export default async function handler(req, res) {
   if (req.method !== "POST") { res.statusCode = 405; res.setHeader("Allow", "POST"); return res.end("Method Not Allowed"); }
   try {
     const body = typeof req.body === "string" ? JSON.parse(req.body || "{}") : (req.body || {});
-    if (JSON.stringify(body).length > 50_000) { res.statusCode = 413; return res.end("Too large"); }
-    const out = await handleTurn({ message: body.message, event: body.event, state: body.state });
+    if (JSON.stringify(body).length > 60_000) { res.statusCode = 413; return res.end("Too large"); }
+    const out = await handleEvent({ event: body.event, state: body.state });
     res.statusCode = 200;
     res.setHeader("Content-Type", "application/json");
     res.end(JSON.stringify(out));
