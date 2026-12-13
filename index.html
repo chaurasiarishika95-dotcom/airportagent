@@ -148,6 +148,7 @@ function render() {
   if (v.cab) h += `<div class="card"><div class="row"><div>🚕 Cab at Mumbai ${esc(v.cab.pickupTerminal)}<small>Booked in the app</small></div><b>${esc(v.cab.pickupTime)}</b></div></div>`;
   if (v.assist) h += `<div class="card"><div class="row"><div>🧑‍🦽 Meet &amp; Assist escort for Mother<small>Wheelchair · meets you at the lounge</small></div><b>${esc(v.assist.escortTime)}</b></div></div>`;
   for (const m of v.reminders || []) h += `<div class="card"><div class="row"><div>⏰ ${esc(m.note)}<small>Reminder · ${esc(m.ref)}</small></div><b>${esc(m.remindAt)}</b></div></div>`;
+  for (const k of v.tickets || []) h += `<div class="card"><div class="row"><div>🎧 Support ticket ${esc(k.ref)}<small>A person has your flight, the ${k.delayMin}-min delay and the plan</small></div><b>Open</b></div></div>`;
   for (const b of v.bookings) h += `<div class="card"><div class="row"><div>${b.type === "lounge" ? "🛋️" : "🍽️"} ${esc(b.item)}<small>${esc(b.ref)}</small></div><b>${inr(b.priceInr)}</b></div></div>`;
   h += `<button class="help" id="person">Need help? Talk to a person</button>`;
   app.innerHTML = h;
@@ -155,11 +156,12 @@ function render() {
   const nn = $("#notnow"); if (nn) nn.onclick = () => send({ type: "decline" }, "Traveller taps Not now");
   document.querySelectorAll(".pick").forEach(c => c.onchange = updateApprove);
   $("#person").onclick = () => send({ type: "person" }, "Traveller asks for a person");
+  const op = $("#offerPerson"); if (op) op.onclick = () => send({ type: "person" }, "Traveller chooses a person instead");
   updateApprove();
 }
 
 function planCard(p) {
-  if (p.status === "declined") return `<div class="card"><div class="note">Plan dismissed. I'll check again if the delay changes.</div></div>`;
+  if (p.status === "declined") return `<div class="card"><div class="note">Plan dismissed. I'll check again if the delay changes.</div>${(data.view.tickets || []).length ? "" : `<button class="primary" id="offerPerson" style="width:100%;margin-top:6px">Talk to a person instead</button>`}</div>`;
   const done = p.status === "done";
   const aiTag = p.plannedBy && p.plannedBy !== "rules" ? `<span class="ai">AI plan</span>` : `<span class="ai">Rules</span>`;
   if (!p.items.length) return `<div class="card plan"><h2>Delay plan ${aiTag}</h2><p class="sum">${esc(p.summary)}</p></div>`;
