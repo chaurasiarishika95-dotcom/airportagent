@@ -34,6 +34,7 @@ http.createServer(async (req, res) => {
   res.statusCode = 404; res.end("Not found");
 }).listen(PORT, () => {
   console.log(`Airport agent running at http://localhost:${PORT}`);
-  console.log(`AirLabs key (live mode): ${process.env.AIRLABS_API_KEY ? "found" : "NOT found: add AIRLABS_API_KEY to .env and restart"}`);
+  const flightKey = process.env.AIRLABS_API_KEY ? "AirLabs" : process.env.AVIATIONSTACK_API_KEY ? "AviationStack" : null;
+  console.log(`Flight data key (live mode): ${flightKey ?? "NOT found: add AVIATIONSTACK_API_KEY (or AIRLABS_API_KEY) to .env and restart"}`);
   console.log(`Gemini key (AI planner): ${process.env.GEMINI_API_KEY ? "found" : "not set: rules planner will be used"}`);
 });

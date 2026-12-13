@@ -22,7 +22,7 @@ Every step shows on the right of the screen: the orchestrator's thinking, each h
 
 Live mode **watches** the flight: after you enter it, the page re-checks AirLabs every 5 minutes. As soon as the airline publishes a new expected time (15+ minutes late), the delay plan appears, so the traveller hears about it when the delay is announced, not at the gate. Plans use the time actually left before boarding (expected departure − 30 min − now, Delhi time): a long delay with little time left gets food, not a lounge. If boarding has started or the flight has left, it says so and stops watching. Each check is one or two AirLabs calls, so mind your plan's monthly limit.
 
-Live mode needs `AIRLABS_API_KEY`. If a flight isn't delayed by 15 minutes or more, the app shows its real status and makes no plan.
+Live mode needs a flight-data key: **`AVIATIONSTACK_API_KEY`** (aviationstack.com, free plan of 100 requests a month; the page then re-checks every 15 minutes) or **`AIRLABS_API_KEY`** (airlabs.co; used first if both are set; re-checks every 5 minutes). If a flight isn't delayed by 15 minutes or more, the app shows its real status and makes no plan.
 
 ## The Delhi data
 
@@ -52,7 +52,7 @@ Live mode needs `AIRLABS_API_KEY`. If a flight isn't delayed by 15 minutes or mo
 | App flow | `lib/app.mjs` | Saved delay, live lookup, approve / not now / talk to a person |
 | APIs | `api/agent.js`, `api/mcp.js` | `POST /api/agent` for the page; `POST /api/mcp`, a public MCP endpoint any MCP client can use |
 | Web page | `index.html` | Phone-style app screen, the two modes, live reasoning trace |
-| Tests | `tests/run.mjs` | 55 checks, including a scripted fake AI and mocked AirLabs responses |
+| Tests | `tests/run.mjs` | 61 checks, including a scripted fake AI and mocked AirLabs responses |
 
 ## Run it on your computer
 
@@ -60,7 +60,7 @@ Needs Node 18 or newer.
 
 ```bash
 npm install
-npm test        # 55 checks, should all pass
+npm test        # 61 checks, should all pass
 npm run dev     # open http://localhost:3000
 ```
 
@@ -70,7 +70,7 @@ To try live mode locally: copy `.env.example` to `.env`, put your key after `AIR
 
 1. Put this folder in a GitHub repo (`.gitignore` already leaves out `node_modules` and `.env`).
 2. On vercel.com: **Add New → Project**, import the repo. Framework preset: **Other**. No build command.
-3. Under **Settings → Environment Variables**, add `AIRLABS_API_KEY` (live mode) and `GEMINI_API_KEY` (AI planner). See `.env.example`.
+3. Under **Settings → Environment Variables**, add `AVIATIONSTACK_API_KEY` or `AIRLABS_API_KEY` (live mode) and `GEMINI_API_KEY` (AI planner). See `.env.example`.
 4. Deploy. The page is at your Vercel URL, the MCP endpoint at `https://<your-url>/api/mcp`.
 
 The badge at the top right shows which planner made the plan: **AI (Gemini) + guardrails** or **rules**.
