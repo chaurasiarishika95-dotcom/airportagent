@@ -1,6 +1,6 @@
 // Public MCP endpoint: POST /api/mcp (Streamable HTTP, stateless).
 // Any MCP client (e.g. MCP Inspector, Claude Desktop via a remote connector) can list and call the
-// same 14 tools. Each request gets a fresh copy of the demo data, so nothing persists here.
+// same 15 tools. Each request gets a fresh copy of the demo data, so nothing persists here.
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { createMcpServer } from "../lib/mcp-server.mjs";
 import { createStore } from "../lib/store.mjs";
