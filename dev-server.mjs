@@ -5,6 +5,18 @@ import { readFile } from "node:fs/promises";
 import agent from "./api/agent.js";
 import mcp from "./api/mcp.js";
 
+// Read .env and .env.local from this folder (no extra package needed). Keys already set in the shell win.
+for (const name of [".env", ".env.local"]) {
+  try {
+    const text = await readFile(new URL(`./${name}`, import.meta.url), "utf8");
+    for (const line of text.split(/\r?\n/)) {
+      const m = line.match(/^\s*([A-Z0-9_]+)\s*=\s*(.*?)\s*$/i);
+      if (!m || line.trim().startsWith("#")) continue;
+      const value = m[2].replace(/^(['"])(.*)\1$/, "$2");
+      if (value && process.env[m[1]] === undefined) process.env[m[1]] = value;
+    }
+  } catch { /* no such file */ }
+}
 const PORT = Number(process.env.PORT) || 3000;
 
 http.createServer(async (req, res) => {
@@ -20,4 +32,8 @@ http.createServer(async (req, res) => {
     return res.end(await readFile(new URL("./index.html", import.meta.url)));
   }
   res.statusCode = 404; res.end("Not found");
-}).listen(PORT, () => console.log(`Airport agent running at http://localhost:${PORT}`));
+}).listen(PORT, () => {
+  console.log(`Airport agent running at http://localhost:${PORT}`);
+  console.log(`AirLabs key (live mode): ${process.env.AIRLABS_API_KEY ? "found" : "NOT found: add AIRLABS_API_KEY to .env and restart"}`);
+  console.log(`Gemini key (AI planner): ${process.env.GEMINI_API_KEY ? "found" : "not set: rules planner will be used"}`);
+});

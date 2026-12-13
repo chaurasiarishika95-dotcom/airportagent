@@ -66,6 +66,10 @@
   .go,.go:hover{background:var(--brand)!important;color:#fff!important;border-color:var(--brand)!important;font-weight:600}
   [hidden]{display:none!important}
   .chip.live{background:#e8f1ff;color:#1d5fd1;margin-right:6px}
+  .watch{font-size:13px;margin:-4px 0 10px;display:flex;align-items:center;gap:8px;color:#1d5fd1}
+  .watch .dot{width:8px;height:8px;border-radius:50%;background:#1d5fd1;animation:pulse 1.6s infinite}
+  @keyframes pulse{50%{opacity:.25}}
+  .watch button{border:1px solid var(--line);background:#fff;border-radius:999px;padding:3px 10px;font-size:12px}
   .demo{font-size:12px;color:var(--muted);margin:-6px 0 12px}
   .mode{margin-left:auto;font-size:12.5px;padding:4px 10px;border-radius:999px;background:#fff;border:1px solid var(--line)}
   .trace{background:#fff;border:1px solid var(--line);border-radius:16px;padding:14px 16px;min-height:560px;max-height:calc(100vh - 210px);overflow-y:auto}
@@ -87,7 +91,7 @@
 <body>
 <div class="wrap">
   <div class="phone" aria-label="Traveller app">
-    <div class="status"><span>19:12</span><span>5G ▮▮▮</span></div>
+    <div class="status"><span id="clock">--:--</span><span>5G ▮▮▮</span></div>
     <div class="app" id="app"></div>
   </div>
 
@@ -113,6 +117,7 @@
       <button type="submit" class="go">Check live flight</button>
       <span class="mode" id="mode2">–</span>
     </form>
+    <div class="watch" id="watchLine" hidden></div>
     <div class="demo" id="demoNote">Demo: no real bookings or payments are made. Lounges, outlets, menus and prices are Delhi Airport's; spaces left, points and walking times are estimates.</div>
     <div class="trace" aria-live="polite">
       <h3>What the agents are doing</h3>
@@ -137,7 +142,7 @@ function render() {
   h += `<div class="card flight"><div class="top"><span>${esc(f.airline)} · ${esc(f.number)}</span><span>${f.source === "live" ? `<span class="chip live">● Live</span>` : ""}<span class="chip ${late ? "late" : "ok"}">${late ? "Delayed " + f.delayMin + " min" : "On time"}</span></span></div>
     <div class="route"><div><b>${esc(f.from)}</b><div class="t">${late ? `<s>${f.scheduled}</s> <em>${f.newTime}</em>` : f.scheduled}</div></div><div class="plane">✈</div>
     <div class="r"><b>${esc(f.to)}</b><div class="t">${late ? `<s>${f.arrival}</s> <em>${f.newArrival}</em>` : f.arrival}</div></div></div>
-    <div class="meta"><span>Terminal <b>${esc(f.terminal)}</b></span><span>Gate <b>${esc(f.gate ?? "not yet")}</b></span>${f.source === "live" ? `<span>Status <b>${esc(f.liveStatus ?? "–")}</b></span>` : `<span>Boarding pass <b>added</b></span>`}</div></div>`;
+    <div class="meta"><span>Terminal <b>${esc(f.terminal)}</b></span><span>Gate <b>${esc(f.gate ?? "not yet")}</b></span>${f.source === "live" ? (f.waitMin != null && f.waitMin > 0 ? `<span>Boarding in <b>~${f.waitMin} min</b></span>` : `<span>Status <b>${esc(f.liveStatus ?? "–")}</b></span>`) : `<span>Boarding pass <b>added</b></span>`}</div></div>`;
   if (plan) h += planCard(plan);
   h += `<div class="section">Coming up</div>`;
   if (v.cab) h += `<div class="card"><div class="row"><div>🚕 Cab at Mumbai ${esc(v.cab.pickupTerminal)}<small>Booked in the app</small></div><b>${esc(v.cab.pickupTime)}</b></div></div>`;
@@ -192,6 +197,7 @@ function renderTrace(events, label) {
 }
 
 async function send(event, label) {
+  if (event.type === "reset") stopWatch("");
   if (busy) return; busy = true;
   try {
     const r = await fetch("/api/agent", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ event, state }) });
@@ -201,6 +207,7 @@ async function send(event, label) {
     try { localStorage.setItem("airport-agent-v2", JSON.stringify(state)); } catch {}
     $("#mode").textContent = $("#mode2").textContent = j.mode === "ai" ? "Planner: AI (Gemini) + guardrails" : "Planner: rules (no AI key)";
     if (j.needTerminal) $("#terminal").focus();
+    if (event.type === "live") j.watching ? startWatch(j.view.flight.number) : stopWatch(j.message ? "Stopped watching." : "");
     render();
     if (label) { turn++; renderTrace(j.trace, label); }
   } catch (e) { $("#app").insertAdjacentHTML("afterbegin", `<div class="toast">Couldn't reach the server. Please try again.</div>`); }
@@ -214,14 +221,38 @@ $("#reset").onclick = () => resetAll("Reset. Simulate a delay to start.");
 $("#withParent").onchange = () => resetAll($("#withParent").checked ? "Now travelling with Mother, who has a Meet &amp; Assist wheelchair escort booked. Simulate a delay." : "Travelling alone. Simulate a delay.");
 try { localStorage.removeItem("airport-agent-v2"); } catch {}
 function setTab(t) {
+  stopWatch("");
   document.querySelectorAll(".tab").forEach(b => b.classList.toggle("on", b.dataset.tab === t));
   $("#savedControls").hidden = t !== "saved"; $("#liveControls").hidden = t !== "live";
   if (t === "saved") resetAll("Booked with us: flight 6E2134 from Delhi T1 to Mumbai. Simulate a delay.");
   else { $("#trace").innerHTML = '<div class="empty">Enter any flight departing Delhi. The agent gets its real status from AirLabs and, if it is delayed, plans around the real delay using Delhi Airport\'s lounges and outlets for that terminal.</div>'; turn = 0; $("#flightNo").focus(); }
 }
 document.querySelectorAll(".tab").forEach(b => b.onclick = () => setTab(b.dataset.tab));
-$("#liveControls").onsubmit = (e) => { e.preventDefault(); const fl = $("#flightNo").value.trim(); if (!fl) return; send({ type: "live", flight: fl, terminal: $("#terminal").value || undefined }, `Live lookup: ${fl.toUpperCase()}`); };
+$("#liveControls").onsubmit = (e) => { e.preventDefault(); const fl = $("#flightNo").value.trim(); if (!fl) return; stopWatch(""); send({ type: "live", flight: fl, terminal: $("#terminal").value || undefined }, `Live lookup: ${fl.toUpperCase()}`); };
+
+// Watching: re-check the live flight every few minutes, so a delay is caught when the airline announces it.
+const WATCH_MIN = 5;
+let watchTimer = null, watchFlight = null;
+const hm = (d) => d.toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit", hour12: false, timeZone: "Asia/Kolkata" });
+function showWatch() {
+  const next = new Date(Date.now() + WATCH_MIN * 60000);
+  $("#watchLine").hidden = false;
+  $("#watchLine").innerHTML = `<span class="dot"></span> Watching <b>${esc(watchFlight)}</b> for delays · checked ${hm(new Date())} IST · next check ${hm(next)} <button id="stopWatch" type="button">Stop</button>`;
+  $("#stopWatch").onclick = () => stopWatch("Stopped watching.");
+}
+function startWatch(flight) {
+  if (watchFlight !== flight || !watchTimer) {
+    clearInterval(watchTimer); watchFlight = flight;
+    watchTimer = setInterval(() => send({ type: "live", flight: watchFlight, watch: true }, `Auto re-check: ${watchFlight}`), WATCH_MIN * 60000);
+  }
+  showWatch();
+}
+function stopWatch(note) {
+  clearInterval(watchTimer); watchTimer = null; watchFlight = null;
+  $("#watchLine").hidden = !note; $("#watchLine").textContent = note;
+}
 send({ type: "reset", scenario: "solo" });
+const tick = () => { $("#clock").textContent = hm(new Date()); }; tick(); setInterval(tick, 30000);
 </script>
 </body>
 </html>

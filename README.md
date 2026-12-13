@@ -20,6 +20,8 @@ Every step shows on the right of the screen: the orchestrator's thinking, each h
 | Cab and Meet & Assist | Booked with us, so the agent moves them (tick "Travelling with Mother" for the escort) | None: nothing was booked with us for this flight |
 | Lounges and food | Delhi T1 | Delhi T1, T2 or T3, domestic or international side |
 
+Live mode **watches** the flight: after you enter it, the page re-checks AirLabs every 5 minutes. As soon as the airline publishes a new expected time (15+ minutes late), the delay plan appears, so the traveller hears about it when the delay is announced, not at the gate. Plans use the time actually left before boarding (expected departure − 30 min − now, Delhi time): a long delay with little time left gets food, not a lounge. If boarding has started or the flight has left, it says so and stops watching. Each check is one or two AirLabs calls, so mind your plan's monthly limit.
+
 Live mode needs `AIRLABS_API_KEY`. If a flight isn't delayed by 15 minutes or more, the app shows its real status and makes no plan.
 
 ## The Delhi data
@@ -50,7 +52,7 @@ Live mode needs `AIRLABS_API_KEY`. If a flight isn't delayed by 15 minutes or mo
 | App flow | `lib/app.mjs` | Saved delay, live lookup, approve / not now / talk to a person |
 | APIs | `api/agent.js`, `api/mcp.js` | `POST /api/agent` for the page; `POST /api/mcp`, a public MCP endpoint any MCP client can use |
 | Web page | `index.html` | Phone-style app screen, the two modes, live reasoning trace |
-| Tests | `tests/run.mjs` | 44 checks, including a scripted fake AI and mocked AirLabs responses |
+| Tests | `tests/run.mjs` | 55 checks, including a scripted fake AI and mocked AirLabs responses |
 
 ## Run it on your computer
 
@@ -58,11 +60,11 @@ Needs Node 18 or newer.
 
 ```bash
 npm install
-npm test        # 44 checks, should all pass
+npm test        # 55 checks, should all pass
 npm run dev     # open http://localhost:3000
 ```
 
-To try live mode locally: `AIRLABS_API_KEY=your_key npm run dev`.
+To try live mode locally: copy `.env.example` to `.env`, put your key after `AIRLABS_API_KEY=`, then `npm run dev`. The terminal says whether it found the key. (This works on Windows, Mac and Linux.)
 
 ## Deploy to Vercel
 
@@ -75,6 +77,7 @@ The badge at the top right shows which planner made the plan: **AI (Gemini) + gu
 
 ## Good to know
 - **Live AirLabs and live Gemini are untested here** (no network access from where this was built). The tests use mocked AirLabs responses in the documented format and a scripted fake AI. Check once with your keys after deploying.
+- **How live lookup works:** it asks AirLabs' live flight data first, then today's Delhi departures schedule (which also has estimated times), so a flight that hasn't taken off yet is still found.
 - **AirLabs plan limits:** on some plans, terminal, gate or delay fields may be empty. The app then asks for the terminal, works the delay out from the estimated time if there is one, and shows "Gate: not yet".
 - **Prices and outlets change.** The data sheet says where each value came from and what is an estimate.
 - **Sessions:** serverless functions keep no memory, so the browser sends the trip back each time. "Reset" starts over.
