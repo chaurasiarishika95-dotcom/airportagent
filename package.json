@@ -1,9 +1,9 @@
 {
   "name": "airport-agent",
-  "version": "1.0.0",
+  "version": "2.2.0",
   "private": true,
   "type": "module",
-  "description": "Airport delay agent prototype: orchestrator + specialist agents calling tools over MCP. Sample data.",
+  "description": "Airport delay agent prototype: AI planner + specialist agents calling tools over MCP, with code guardrails. Sample data.",
   "scripts": {
     "dev": "node dev-server.mjs",
     "test": "node tests/run.mjs"
