@@ -73,13 +73,14 @@ check("AI down: falls back to rules", down.plan.plannedBy === "rules" && down.pl
 
 // ---------- 6. LIVE mode (AirLabs mocked) ----------
 const realFetch = globalThis.fetch;
-const mockAirLabs = (response) => { globalThis.fetch = async (url) => ({ json: async () => (String(url).includes("airlabs.co") ? response : {}) }); };
+const reply = (obj) => ({ status: 200, text: async () => JSON.stringify(obj), json: async () => obj });
+const mockAirLabs = (response, schedules = { response: [] }) => { globalThis.fetch = async (url) => reply(String(url).includes("/schedules?") ? schedules : String(url).includes("airlabs.co") ? response : {}); };
 let nokey = await handleEvent({ event: { type: "live", flight: "AI2993" }, llm: null });
-check("live: without AIRLABS_API_KEY, says so and keeps the saved trip", /AIRLABS_API_KEY/.test(nokey.message) && nokey.view.mode === "saved");
+check("live: without AIRLABS_API_KEY, says how to add it (.env locally, redeploy on Vercel)", /\.env/.test(nokey.message) && /redeploy/.test(nokey.message) && nokey.view.mode === "saved");
 process.env.AIRLABS_API_KEY = "test-key";
 
 mockAirLabs({ response: { flight_iata: "AI2993", airline_iata: "AI", dep_iata: "DEL", dep_terminal: "3", dep_gate: "41", dep_time: "2026-12-13 18:00", dep_estimated: "2026-12-13 19:35", arr_iata: "BLR", arr_time: "2026-12-13 20:50", arr_estimated: "2026-12-13 22:20", status: "scheduled", dep_delayed: 95, arr_delayed: 90 } });
-let live = await handleEvent({ event: { type: "live", flight: "ai 2993" }, llm: null });
+let live = await handleEvent({ event: { type: "live", flight: "ai 2993", now: "2026-12-13 16:00" }, llm: null });
 check("live: flight card shows the real AirLabs data", live.view.mode === "live" && live.view.flight.number === "AI2993" && live.view.flight.terminal === "T3" && live.view.flight.gate === "41" && live.view.flight.newTime === "19:35" && live.view.flight.newArrival === "22:20", live.view.flight);
 check("live: domestic side of T3 (BLR is in India)", live.view.flight.side === "dom");
 check("live: plan uses T3 domestic lounge, no cab or escort (nothing booked with us)", byType(live, "lounge")?.title === "Encalm Lounge T3 (Domestic)" && !byType(live, "cab") && !byType(live, "assist"), live.plan?.items);
@@ -90,9 +91,9 @@ let liveDelay = await handleEvent({ event: { type: "delay", delayMin: 50 }, stat
 check("live: demo delay buttons refused for a live flight", /live flight/.test(liveDelay.message) && liveDelay.view.flight.delayMin === 95);
 
 mockAirLabs({ response: { flight_iata: "6E6049", dep_iata: "DEL", dep_terminal: null, dep_time: "2026-12-13 10:00", dep_estimated: "2026-12-13 10:40", arr_iata: "DXB", arr_time: "2026-12-13 12:30", status: "scheduled", dep_delayed: null, arr_delayed: null } });
-let noTerm = await handleEvent({ event: { type: "live", flight: "6E6049" }, llm: null });
+let noTerm = await handleEvent({ event: { type: "live", flight: "6E6049", now: "2026-12-13 09:30" }, llm: null });
 check("live: no terminal from AirLabs → asks the user to pick", noTerm.needTerminal === true && noTerm.view.mode === "saved");
-let withTerm = await handleEvent({ event: { type: "live", flight: "6E6049", terminal: "T3" }, llm: null });
+let withTerm = await handleEvent({ event: { type: "live", flight: "6E6049", terminal: "T3", now: "2026-12-13 09:30" }, llm: null });
 check("live: delay worked out from estimated time (40 min), international side", withTerm.view.flight.delayMin === 40 && withTerm.view.flight.side === "intl");
 check("live: 40 min at T3 international → food from an international-side outlet", !!byType(withTerm, "food") && OUTLETS.find(o => o.id === byType(withTerm, "food").outletId).spots.some(s => s.terminal === "T3" && s.side !== "dom"), withTerm.plan?.items);
 
@@ -100,11 +101,47 @@ mockAirLabs({ response: { flight_iata: "6E2001", dep_iata: "BOM", dep_terminal: 
 let notDel = await handleEvent({ event: { type: "live", flight: "6E2001" }, llm: null });
 check("live: non-Delhi departure explained", /Delhi \(DEL\) departures/.test(notDel.message));
 mockAirLabs({ response: { flight_iata: "UK955", dep_iata: "DEL", dep_terminal: "3", dep_time: "2026-12-13 10:00", dep_estimated: "2026-12-13 10:05", arr_iata: "BOM", arr_time: "2026-12-13 12:10", status: "scheduled", dep_delayed: 5 } });
-let onTime = await handleEvent({ event: { type: "live", flight: "UK955" }, llm: null });
+let onTime = await handleEvent({ event: { type: "live", flight: "UK955", now: "2026-12-13 08:00" }, llm: null });
 check("live: on time → no plan, real status shown", onTime.plan === null && onTime.view.flight.delayMin === 5 && onTime.view.mode === "live");
 mockAirLabs({ error: { message: "Invalid API Key" } });
 let badKey = await handleEvent({ event: { type: "live", flight: "AI2993" }, llm: null });
 check("live: AirLabs error shown plainly", /Invalid API Key/.test(badKey.message));
+mockAirLabs({ response: {} }, { response: [
+  { flight_iata: "C6558", dep_iata: "DEL", dep_terminal: "3", dep_time: "2026-12-13 12:10", dep_estimated: "2026-12-13 13:10", arr_iata: "TAS", arr_time: "2026-12-13 14:30", status: "scheduled", dep_delayed: 60 } ] });
+let viaSched = await handleEvent({ event: { type: "live", flight: "C6 558", now: "2026-12-13 11:00" }, llm: null });
+check("live: empty live-flight answer → falls back to today's Delhi schedule", viaSched.view.flight.delayMin === 60 && viaSched.view.flight.side === "intl" && viaSched.trace.some(e => e.result?.via === "airlabs/schedules"), viaSched.message);
+mockAirLabs({ response: {} }, { response: [] });
+let nothing = await handleEvent({ event: { type: "live", flight: "C6558" }, llm: null });
+check("live: nothing anywhere → clear message", /no data for C6558/.test(nothing.message));
+globalThis.fetch = async () => ({ status: 403, text: async () => "<html>Forbidden</html>" });
+let html = await handleEvent({ event: { type: "live", flight: "C6558" }, llm: null });
+check("live: non-JSON answer reported with its HTTP status", /HTTP 403/.test(html.message));
+// ---- announced early, watched, departed, boarding ----
+const flightAt = (delay, extra = {}) => ({ response: { flight_iata: "6E2041", airline_iata: "6E", dep_iata: "DEL", dep_terminal: "1", dep_gate: "12",
+  dep_time: "2026-12-13 15:00", dep_estimated: delay ? `2026-12-13 ${String(15 + Math.floor(delay / 60)).padStart(2, "0")}:${String(delay % 60).padStart(2, "0")}` : "2026-12-13 15:00",
+  arr_iata: "BOM", arr_time: "2026-12-13 17:10", status: "scheduled", dep_delayed: delay, ...extra } });
+mockAirLabs(flightAt(0));
+let w0 = await handleEvent({ event: { type: "live", flight: "6E2041", now: "2026-12-13 12:00" }, llm: null });
+check("watch: on time 3 h before departure → no plan, keeps watching", w0.plan === null && w0.watching === true && /keep checking/.test(w0.message));
+mockAirLabs(flightAt(90));
+let w1 = await handleEvent({ event: { type: "live", flight: "6E2041", watch: true, now: "2026-12-13 12:10" }, state: w0.state, llm: null });
+check("watch: delay announced → plan appears with a 'new delay' message", w1.plan?.status === "pending" && /New delay announced/.test(w1.message) && w1.watching, w1.message);
+check("watch: plan uses time left before boarding (16:30 − 30 − 12:10 = 230 min) → lounge", byType(w1, "lounge")?.title === "Encalm Lounge T1" && w1.view.flight.waitMin === 230);
+mockAirLabs(flightAt(95));
+let w2 = await handleEvent({ event: { type: "live", flight: "6E2041", watch: true, now: "2026-12-13 12:15" }, state: w1.state, llm: null });
+check("watch: small change (90 → 95 min) keeps the same plan", w2.plan?.items.map(i => i.id).join() === w1.plan.items.map(i => i.id).join() && !w2.message && w2.watching);
+let w2ok = await handleEvent({ event: { type: "approve", itemIds: ["P1"] }, state: w2.state, llm: null });
+mockAirLabs(flightAt(160));
+let w3 = await handleEvent({ event: { type: "live", flight: "6E2041", watch: true, now: "2026-12-13 12:30" }, state: w2ok.state, llm: null });
+check("watch: a further delay re-plans and keeps earlier bookings", w3.plan?.status === "pending" && w3.view.bookings.length === 1 && /160 min/.test(w3.message));
+mockAirLabs(flightAt(20));
+let late = await handleEvent({ event: { type: "live", flight: "6E2041", now: "2026-12-13 14:40" }, llm: null });
+check("boarding about to start (14:40, boarding 14:50) → food only, no lounge", !byType(late, "lounge") && late.view.flight.waitMin === 10, late.plan?.items);
+let tooLate = await handleEvent({ event: { type: "live", flight: "6E2041", now: "2026-12-13 14:55" }, llm: null });
+check("boarding started → no plan, says head to the gate, stops watching", tooLate.plan === null && /head to the gate/.test(tooLate.message) && tooLate.watching === false);
+mockAirLabs(flightAt(30, { status: "active", dep_actual: "2026-12-13 15:32" }));
+let gone = await handleEvent({ event: { type: "live", flight: "6E2041", now: "2026-12-13 16:00" }, llm: null });
+check("already departed → says so, stops watching", /already left \(took off 15:32\)/.test(gone.message) && gone.watching === false);
 let badNo = await handleEvent({ event: { type: "live", flight: "hello" }, llm: null });
 check("live: bad flight number rejected", /flight number/.test(badNo.message));
 check("live: arrival delay falls back to departure delay", fromAirLabs({ dep_time: "2026-12-13 10:00", dep_delayed: 30, arr_time: "2026-12-13 12:00" }, "X1").arrDelayMin === 30);
