@@ -1,83 +1,125 @@
-// Scenario tests for the agents (rules mode, no API keys needed). Run: npm test
-import { handleTurn } from "../lib/agents.mjs";
+// Tests: saved scenarios (rules + scripted fake AI), guardrails, approvals, Meet & Assist, and LIVE mode with
+// mocked AirLabs responses. Run: npm test   (no API keys or network needed)
+import { handleEvent } from "../lib/app.mjs";
+import { fromAirLabs } from "../lib/mcp-server.mjs";
+import { OUTLETS, LOUNGES } from "../lib/store.mjs";
 
 let pass = 0, fail = 0;
-const check = (name, cond, detail = "") => { cond ? pass++ : fail++; console.log(`${cond ? "PASS" : "FAIL"}  ${name}${cond ? "" : "  → " + detail}`); };
+const check = (name, cond, detail = "") => { cond ? pass++ : fail++; console.log(`${cond ? "PASS" : "FAIL"}  ${name}${cond ? "" : "  → " + JSON.stringify(detail)}`); };
 const tools = (r) => r.trace.filter(e => e.kind === "tool").map(e => `${e.agent}:${e.tool}`);
-const booked = (r) => r.state.data.bookings;
+const guards = (r) => r.trace.filter(e => e.kind === "guard");
+const byType = (x, t) => x.plan?.items.find(i => i.type === t);
+const fakeAI = (turns) => { let i = 0; return async () => { const t = turns[Math.min(i++, turns.length - 1)]; if (t instanceof Error) throw t; return { content: { role: "model", parts: t.map(fc => ({ functionCall: fc })) }, model: "fake-ai" }; }; };
+const idOf = (name) => OUTLETS.find(o => o.name === name).id;
 
-// 1. Long departure delay → lounge offered, nothing booked yet
-let r = await handleTurn({ event: { type: "simulate", flight: "6E2134", delayMin: 110 } });
-check("long delay: Lounge agent checks eligibility", tools(r).includes("Lounge agent:check_lounge_eligibility"), tools(r));
-check("long delay: offer shows Gold price ₹1,349", r.reply.includes("₹1,349"), r.reply);
-check("long delay: nothing booked before a yes", booked(r).length === 0);
-check("long delay: offer shows 150 points, no \"undefined\"", r.reply.includes("150 points") && !/undefined|NaN|null/.test(r.reply), r.reply);
-check("long delay: no booking tool called", !tools(r).some(t => t.includes("book_lounge")));
+// ---------- 0. Delhi data ----------
+check("data: outlets with menus in T1, T2 and T3 departures", ["T1", "T2", "T3"].every(t => OUTLETS.some(o => o.spots.some(s => s.terminal === t))));
+check("data: every sold lounge has a real walk-in price", LOUNGES.filter(l => l.sold).every(l => l.priceInr > 0));
 
-// 2. Yes → lounge booked
-r = await handleTurn({ message: "Yes, book it", state: r.state });
-check("yes: Lounge agent books via MCP", tools(r).includes("Lounge agent:book_lounge"), tools(r));
-check("yes: booking saved with a reference", booked(r)[0]?.ref === "BKG-1000", JSON.stringify(booked(r)));
-check("yes: points added (2400 + 150)", r.state.data.travellers.U1.points === 2550);
-check("yes: balance formatted as 2,550", r.reply.includes("2,550"), r.reply);
+// ---------- 1. Saved scenario, rules mode: long delay ----------
+let r = await handleEvent({ event: { type: "delay", delayMin: 110 }, llm: null });
+check("saved: plan built proactively", r.plan?.status === "pending" && r.plan.items.map(i => i.type).join() === "lounge,gate_reminder,cab", r.plan?.items);
+check("saved: Encalm Lounge T1 at Gold price ₹2,295 (₹2,550 walk-in − 10%), +255 points", byType(r, "lounge").title === "Encalm Lounge T1" && byType(r, "lounge").priceInr === 2295 && byType(r, "lounge").points === 255);
+check("saved: full Encalm Privé skipped, Centurion not offered", !JSON.stringify(r.plan).includes("Privé") && !JSON.stringify(r.plan).includes("Centurion"));
+check("saved: cab moved to 00:20", byType(r, "cab").newPickup === "00:20");
+check("saved: leave lounge 20:57 = boarding 21:10 − 8 min − 5 spare", byType(r, "gate_reminder").remindAt === "20:57");
+check("saved: nothing booked before approval", r.state.data.bookings.length === 0);
+check("saved: static Delhi data not sent to the browser", !("lounges" in r.state.data) && JSON.stringify(r.state).length < 6000);
 
-// 3. Yes again with nothing pending → no second booking
-r = await handleTurn({ message: "yes", state: r.state });
-check("second yes: no duplicate booking", booked(r).length === 1);
+// ---------- 2. Approve subset, then all ----------
+let a = await handleEvent({ event: { type: "approve", itemIds: ["P3"] }, state: r.state, llm: null });
+check("approve subset: only cab moved", a.view.cab.pickupTime === "00:20" && a.state.data.bookings.length === 0 && a.plan.items[0].result?.skipped);
+let a2 = await handleEvent({ event: { type: "approve", itemIds: ["P1"] }, state: a.state, llm: null });
+check("approve again after done: refused", a2.message && a2.state.data.bookings.length === 0);
+let all = await handleEvent({ event: { type: "approve", itemIds: ["P1", "P2", "P3"] }, state: r.state, llm: null });
+check("approve all: lounge booked, reminder set, points 2400 + 255", all.plan.items[0].result?.ref === "BKG-1000" && all.view.reminders[0]?.remindAt === "20:57" && all.view.traveller.points === 2655);
 
-// every reply must be free of undefined/NaN
-// 4. Other options → food, veg only, then order
-let s = await handleTurn({ event: { type: "simulate", flight: "6E2134", delayMin: 110 } });
-s = await handleTurn({ message: "Other options", state: s.state });
-check("other options: Food agent lists outlets", tools(s).includes("Food agent:list_gate_outlets"), tools(s));
-check("other options: veg outlet only (veg preference)", s.reply.includes("Gate Café") && !s.reply.includes("Grill Corner"), s.reply);
-s = await handleTurn({ message: "Veg wrap and masala chai", state: s.state });
-check("items: asks to confirm total ₹460", s.reply.includes("₹460"), s.reply);
-check("items: not ordered yet", !tools(s).some(t => t.includes("order_to_gate")));
-s = await handleTurn({ message: "Yes, order", state: s.state });
-check("confirm: Food agent orders via MCP", tools(s).includes("Food agent:order_to_gate"), tools(s));
-check("confirm: order saved", booked(s).some(b => b.type === "food" && b.priceInr === 460), JSON.stringify(booked(s)));
+// ---------- 3. 40-minute delay: real T1 menu ----------
+let f = await handleEvent({ event: { type: "delay", delayMin: 40 }, llm: null });
+check("40 min: food, not lounge", byType(f, "food") && !byType(f, "lounge"), f.plan?.items);
+check("40 min: Rajma Chawal + Cappuccino from Cafeccino (Gate 17), ₹422 from the real menu", byType(f, "food").title.startsWith("Rajma Chawal + Cappuccino") && byType(f, "food").priceInr === 422);
+check("40 min: cab moved to 23:10", byType(f, "cab").newPickup === "23:10");
+let sd = await handleEvent({ event: { type: "delay", delayMin: 10 }, llm: null });
+check("10 min: no plan", sd.plan === null && !!sd.message);
 
-// 5. Short delay (40 min) → food, not lounge
-let f = await handleTurn({ event: { type: "simulate", flight: "6E2134", delayMin: 40 } });
-check("40 min delay: goes to Food agent, not Lounge", tools(f).includes("Food agent:list_gate_outlets") && !tools(f).some(t => t.startsWith("Lounge")), tools(f));
+// ---------- 4. Meet & Assist scenario ----------
+let fam0 = await handleEvent({ event: { type: "reset", scenario: "assist" }, llm: null });
+let fam = await handleEvent({ event: { type: "delay", delayMin: 110 }, state: fam0.state, llm: null });
+check("assist: lounge, reminder, escort, cab", fam.plan.items.map(i => i.type).join() === "lounge,gate_reminder,assist,cab");
+check("assist: escort 19:10 → 21:00, reminder 20:55", byType(fam, "assist").newTime === "21:00" && byType(fam, "gate_reminder").remindAt === "20:55");
 
-// 6. Very short delay (20 min) → no offer
-f = await handleTurn({ event: { type: "simulate", flight: "6E2134", delayMin: 20 } });
-check("20 min delay: no offer made", !tools(f).some(t => t.startsWith("Lounge") || t.startsWith("Food")), tools(f));
+// ---------- 5. AI mode ----------
+let ai = await handleEvent({ event: { type: "delay", delayMin: 110 }, llm: fakeAI([
+  [{ name: "consult_lounge_agent", args: {} }, { name: "consult_cab_agent", args: {} }],
+  [{ name: "propose_plan", args: { summary: "You're 110 minutes late, so I've found you a lounge and moved your cab to 00:20.", items: [{ type: "lounge", loungeId: "L01", reason: "rest" }, { type: "cab", cabId: "C1", reason: "landing later" }] } }],
+]) });
+check("AI: planned by the AI, consulted only chosen agents", ai.plan.plannedBy === "fake-ai" && !tools(ai).includes("Food agent:list_gate_outlets"));
+check("AI: summary kept", ai.plan.summary.startsWith("You're 110"));
+let bad = await handleEvent({ event: { type: "delay", delayMin: 110 }, llm: fakeAI([
+  [{ name: "consult_lounge_agent", args: {} }, { name: "consult_food_agent", args: {} }],
+  [{ name: "propose_plan", args: { summary: "Privé for just ₹999!", items: [
+    { type: "lounge", loungeId: "L02", reason: "nicer" },
+    { type: "food", outletId: idOf("Burger King"), foodItems: ["Crispy Veg Burger"], reason: "x" },
+    { type: "food", outletId: idOf("Cafeccino"), foodItems: ["Pizza"], reason: "x" },
+    { type: "spa", reason: "x" },
+  ] } }],
+]) });
+check("guard: full lounge dropped", !byType(bad, "lounge"));
+check("guard: outlet in another terminal dropped", !bad.plan.items.some(i => i.outletId === idOf("Burger King")));
+check("guard: item not on the menu dropped", !bad.plan.items.some(i => (i.foodItems || []).includes("Pizza")));
+check("guard: invented price removed", !bad.plan.summary.includes("999") && guards(bad).filter(g => !g.ok).length >= 4);
+let down = await handleEvent({ event: { type: "delay", delayMin: 110 }, llm: fakeAI([new Error("timeout")]) });
+check("AI down: falls back to rules", down.plan.plannedBy === "rules" && down.plan.items.length === 3);
 
-// 7. Arrival delay → cab moved only after yes
-let c = await handleTurn({ event: { type: "simulate", flight: "AI0542", delayMin: 45 } });
-check("arrival delay: Cab agent finds the cab", tools(c).includes("Cab agent:get_cab_booking"), tools(c));
-check("arrival delay: proposes 00:25", c.reply.includes("00:25"), c.reply);
-check("arrival delay: cab not moved yet", c.state.data.cabs[0].pickupTime === "23:40");
-c = await handleTurn({ message: "No, keep it", state: c.state });
-check("no: cab unchanged", c.state.data.cabs[0].pickupTime === "23:40");
-c = await handleTurn({ event: { type: "simulate", flight: "AI0542", delayMin: 45 }, state: c.state });
-c = await handleTurn({ message: "yes move it", state: c.state });
-check("yes: cab moved to 00:25", c.state.data.cabs[0].pickupTime === "00:25", JSON.stringify(c.state.data.cabs[0]));
+// ---------- 6. LIVE mode (AirLabs mocked) ----------
+const realFetch = globalThis.fetch;
+const mockAirLabs = (response) => { globalThis.fetch = async (url) => ({ json: async () => (String(url).includes("airlabs.co") ? response : {}) }); };
+let nokey = await handleEvent({ event: { type: "live", flight: "AI2993" }, llm: null });
+check("live: without AIRLABS_API_KEY, says so and keeps the saved trip", /AIRLABS_API_KEY/.test(nokey.message) && nokey.view.mode === "saved");
+process.env.AIRLABS_API_KEY = "test-key";
 
-// 8. Frustration → human handoff, nothing booked
-let h = await handleTurn({ event: { type: "simulate", flight: "6E2134", delayMin: 110 } });
-h = await handleTurn({ message: "this is useless, get me a human", state: h.state });
-check("frustration: hands over to a person", h.handoff === true, h.reply);
-check("frustration: pending offer cleared", h.state.convo.pending === null);
+mockAirLabs({ response: { flight_iata: "AI2993", airline_iata: "AI", dep_iata: "DEL", dep_terminal: "3", dep_gate: "41", dep_time: "2026-12-13 18:00", dep_estimated: "2026-12-13 19:35", arr_iata: "BLR", arr_time: "2026-12-13 20:50", arr_estimated: "2026-12-13 22:20", status: "scheduled", dep_delayed: 95, arr_delayed: 90 } });
+let live = await handleEvent({ event: { type: "live", flight: "ai 2993" }, llm: null });
+check("live: flight card shows the real AirLabs data", live.view.mode === "live" && live.view.flight.number === "AI2993" && live.view.flight.terminal === "T3" && live.view.flight.gate === "41" && live.view.flight.newTime === "19:35" && live.view.flight.newArrival === "22:20", live.view.flight);
+check("live: domestic side of T3 (BLR is in India)", live.view.flight.side === "dom");
+check("live: plan uses T3 domestic lounge, no cab or escort (nothing booked with us)", byType(live, "lounge")?.title === "Encalm Lounge T3 (Domestic)" && !byType(live, "cab") && !byType(live, "assist"), live.plan?.items);
+check("live: gate reminder uses T3 domestic walking estimate", byType(live, "gate_reminder")?.remindAt === "18:50");
+let liveOk = await handleEvent({ event: { type: "approve", itemIds: live.plan.items.map(i => i.id) }, state: live.state, llm: null });
+check("live: approve books the lounge", liveOk.view.bookings[0]?.item === "Encalm Lounge T3 (Domestic)");
+let liveDelay = await handleEvent({ event: { type: "delay", delayMin: 50 }, state: live.state, llm: null });
+check("live: demo delay buttons refused for a live flight", /live flight/.test(liveDelay.message) && liveDelay.view.flight.delayMin === 95);
 
-// 9. Agent scope: a specialist can't call another agent's tools (checked inside call()); confirm in trace
-const all = [r, s, f, c, h].flatMap(x => x.trace.filter(e => e.kind === "tool"));
-const scopes = { "Lounge agent": ["check_lounge_eligibility", "book_lounge"], "Food agent": ["list_gate_outlets", "order_to_gate"], "Cab agent": ["get_cab_booking", "reschedule_cab"] };
-check("scope: every specialist used only its own tools", all.every(e => !scopes[e.agent] || scopes[e.agent].includes(e.tool)));
+mockAirLabs({ response: { flight_iata: "6E6049", dep_iata: "DEL", dep_terminal: null, dep_time: "2026-12-13 10:00", dep_estimated: "2026-12-13 10:40", arr_iata: "DXB", arr_time: "2026-12-13 12:30", status: "scheduled", dep_delayed: null, arr_delayed: null } });
+let noTerm = await handleEvent({ event: { type: "live", flight: "6E6049" }, llm: null });
+check("live: no terminal from AirLabs → asks the user to pick", noTerm.needTerminal === true && noTerm.view.mode === "saved");
+let withTerm = await handleEvent({ event: { type: "live", flight: "6E6049", terminal: "T3" }, llm: null });
+check("live: delay worked out from estimated time (40 min), international side", withTerm.view.flight.delayMin === 40 && withTerm.view.flight.side === "intl");
+check("live: 40 min at T3 international → food from an international-side outlet", !!byType(withTerm, "food") && OUTLETS.find(o => o.id === byType(withTerm, "food").outletId).spots.some(s => s.terminal === "T3" && s.side !== "dom"), withTerm.plan?.items);
 
-// 10. Bad state from the browser is ignored safely
-const bad = await handleTurn({ message: "my flight is delayed", state: { data: { hacked: true }, convo: { pending: null } } });
-check("bad state: starts fresh instead of crashing", bad.state.data.travellers?.U1 && !bad.state.data.hacked);
+mockAirLabs({ response: { flight_iata: "6E2001", dep_iata: "BOM", dep_terminal: "1", dep_time: "2026-12-13 10:00", arr_iata: "DEL", status: "scheduled" } });
+let notDel = await handleEvent({ event: { type: "live", flight: "6E2001" }, llm: null });
+check("live: non-Delhi departure explained", /Delhi \(DEL\) departures/.test(notDel.message));
+mockAirLabs({ response: { flight_iata: "UK955", dep_iata: "DEL", dep_terminal: "3", dep_time: "2026-12-13 10:00", dep_estimated: "2026-12-13 10:05", arr_iata: "BOM", arr_time: "2026-12-13 12:10", status: "scheduled", dep_delayed: 5 } });
+let onTime = await handleEvent({ event: { type: "live", flight: "UK955" }, llm: null });
+check("live: on time → no plan, real status shown", onTime.plan === null && onTime.view.flight.delayMin === 5 && onTime.view.mode === "live");
+mockAirLabs({ error: { message: "Invalid API Key" } });
+let badKey = await handleEvent({ event: { type: "live", flight: "AI2993" }, llm: null });
+check("live: AirLabs error shown plainly", /Invalid API Key/.test(badKey.message));
+let badNo = await handleEvent({ event: { type: "live", flight: "hello" }, llm: null });
+check("live: bad flight number rejected", /flight number/.test(badNo.message));
+check("live: arrival delay falls back to departure delay", fromAirLabs({ dep_time: "2026-12-13 10:00", dep_delayed: 30, arr_time: "2026-12-13 12:00" }, "X1").arrDelayMin === 30);
+globalThis.fetch = realFetch; delete process.env.AIRLABS_API_KEY;
 
-// 11. No reply anywhere contains undefined / NaN / null
-const replies = [];
-{ let x = await handleTurn({ event: { type: "simulate", flight: "6E2134", delayMin: 110 } }); replies.push(x.reply);
-  for (const m of ["Other options", "Paneer sandwich", "Yes, order", "My bookings", "lounge", "hello"]) { x = await handleTurn({ message: m, state: x.state }); replies.push(x.reply); }
-  x = await handleTurn({ event: { type: "simulate", flight: "AI0542", delayMin: 45 }, state: x.state }); replies.push(x.reply); }
-check("no reply contains undefined/NaN/null", replies.every(t => !/undefined|NaN|\bnull\b/.test(t)), replies.find(t => /undefined|NaN|\bnull\b/.test(t)));
+// ---------- 7. Reset, person, bad state, scope ----------
+let back = await handleEvent({ event: { type: "reset" }, state: liveOk.state, llm: null });
+check("reset: back to the saved trip", back.view.mode === "saved" && back.view.flight.number === "6E2134");
+let p = await handleEvent({ event: { type: "person" }, state: r.state, llm: null });
+check("person: hands over to support", p.trace.some(e => e.kind === "handoff" && /human/.test(e.to)));
+let weird = await handleEvent({ event: { type: "approve", itemIds: ["P1"] }, state: { data: { hacked: true }, plan: null }, llm: null });
+check("bad state: ignored safely", weird.view.mode === "saved" && weird.state.data.bookings.length === 0);
+const every = [r, a, all, f, fam, ai, bad, down, live, liveOk, withTerm].flatMap(x => x.trace.filter(e => e.kind === "tool"));
+const scope = { "Lounge agent": ["check_lounge_eligibility", "book_lounge"], "Food agent": ["list_gate_outlets", "order_to_gate"], "Cab agent": ["get_cab_booking", "reschedule_cab"], "Gate agent": ["get_time_to_gate", "set_gate_reminder"], "Assist agent": ["get_assist_booking", "reschedule_assist"] };
+check("scope: every specialist used only its own tools", every.every(e => !scope[e.agent] || scope[e.agent].includes(e.tool)));
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
