@@ -64,19 +64,9 @@ npm test        # 61 checks, should all pass
 npm run dev     # open http://localhost:3000
 ```
 
-To try live mode locally: copy `.env.example` to `.env`, put your key after `AIRLABS_API_KEY=`, then `npm run dev`. The terminal says whether it found the key. (This works on Windows, Mac and Linux.)
-
-## Deploy to Vercel
-
-1. Put this folder in a GitHub repo (`.gitignore` already leaves out `node_modules` and `.env`).
-2. On vercel.com: **Add New → Project**, import the repo. Framework preset: **Other**. No build command.
-3. Under **Settings → Environment Variables**, add `AVIATIONSTACK_API_KEY` or `AIRLABS_API_KEY` (live mode) and `GEMINI_API_KEY` (AI planner). See `.env.example`.
-4. Deploy. The page is at your Vercel URL, the MCP endpoint at `https://<your-url>/api/mcp`.
-
-The badge at the top right shows which planner made the plan: **AI (Gemini) + guardrails** or **rules**.
 
 ## Good to know
-- **Live AirLabs and live Gemini are untested here** (no network access from where this was built). The tests use mocked AirLabs responses in the documented format and a scripted fake AI. Check once with your keys after deploying.
+
 - **How live lookup works:** it asks AirLabs' live flight data first, then today's Delhi departures schedule (which also has estimated times), so a flight that hasn't taken off yet is still found.
 - **AirLabs plan limits:** on some plans, terminal, gate or delay fields may be empty. The app then asks for the terminal, works the delay out from the estimated time if there is one, and shows "Gate: not yet".
 - **Prices and outlets change.** The data sheet says where each value came from and what is an estimate.
